@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IncidentMemory</title>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--fg:#e6edf3;--mut:#8b949e;--acc:#2f81f7;--ok:#3fb950;--bad:#f85149}
+@media (prefers-color-scheme: light){:root{--bg:#f6f8fa;--card:#fff;--line:#d0d7de;--fg:#1f2328;--mut:#656d76}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;justify-content:space-between;align-items:center;padding:16px 24px;border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0}h2{font-size:14px;margin:0 0 10px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
+main{max-width:1100px;margin:0 auto;padding:24px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+.row{display:grid;grid-template-columns:1fr 2fr;gap:12px}
+input,textarea{width:100%;padding:9px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit}
+label{font-size:12px;color:var(--mut)}
+button{padding:9px 14px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer;font:inherit}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}button:disabled{opacity:.5;cursor:wait}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.tag{font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid var(--line)}
+.off{color:var(--bad)}.on{color:var(--ok)}
+details{margin-top:10px}summary{cursor:pointer;color:var(--mut)}
+.mem{border-left:3px solid var(--acc);padding:4px 10px;margin:6px 0;font-size:13px;white-space:pre-wrap}
+.err{color:var(--bad)}.hidden{display:none}
+@media(max-width:760px){.row,.cols{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>🚨 IncidentMemory</h1><span id="status" class="tag">checking…</span></header>
+<main>
+  <section class="card">
+    <h2>Live alert</h2>
+    <div class="row">
+      <div><label>Service</label><input id="service" value="payments-api"></div>
+      <div><label>Alert / symptoms</label><textarea id="alert" rows="2">p99 latency > 4s, 5xx rate climbing. ERR max number of clients reached</textarea></div>
+    </div>
+    <div class="actions">
+      <button class="primary" id="compare">Compare: memory OFF vs ON</button>
+      <button id="triage">Triage with memory</button>
+      <button id="seed">Seed past incidents</button>
+      <span id="msg" class="tag hidden"></span>
+    </div>
+  </section>
+
+  <section id="results" class="hidden"></section>
+
+  <section id="outcome" class="card hidden">
+    <h2>Log what happened (how the agent learns)</h2>
+    <div class="row">
+      <div><label>Fix applied</label><input id="action"></div>
+      <div class="row" style="grid-template-columns:1fr 1fr 1fr">
+        <div><label>Worked?</label><select id="worked" style="width:100%;padding:9px"><option value="true">Yes</option><option value="false">No</option></select></div>
+        <div><label>Minutes spent</label><input id="minutes" type="number" value="30" min="1"></div>
+        <div><label>&nbsp;</label><button id="save" style="width:100%">Save to memory</button></div>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let last = {};
+const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const say = (t, bad) => { const m=$('msg'); m.textContent=t; m.className='tag '+(bad?'err':''); };
+async function api(path, body){
+  const r = await fetch('/api/'+path, body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+  const j = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+}
+function payload(use_memory){ return {service:$('service').value.trim(), alert:$('alert').value.trim(), use_memory}; }
+function panel(title, cls, res, withMem){
+  let h = `<div class="card"><h2>${title} <span class="${cls}">●</span></h2><div>${marked.parse(res.briefing||'')}</div>`;
+  if(withMem){
+    h += `<details><summary>Memories recalled (${res.recalled.length})</summary>${res.recalled.map(m=>`<div class="mem">${esc(m)}</div>`).join('')}</details>`;
+    h += `<details><summary>Patterns synthesised by Hindsight</summary><div class="mem">${esc(res.patterns||'')}</div></details>`;
+  }
+  return h + '</div>';
+}
+function busy(b){ document.querySelectorAll('button').forEach(x=>x.disabled=b); }
+async function run(fn){ busy(true); say('Working…'); try{ await fn(); say(''); $('msg').classList.add('hidden'); }catch(e){ say(e.message,true); }finally{ busy(false); $('msg').classList.remove('hidden'); } }
+
+$('compare').onclick = () => run(async()=>{
+  const r = await api('compare', payload(true));
+  last = {service:$('service').value.trim(), alert:$('alert').value.trim()};
+  $('results').className='cols';
+  $('results').innerHTML = panel('Without memory','off',r.without_memory,false)+panel('With Hindsight memory','on',r.with_memory,true);
+  $('outcome').classList.remove('hidden');
+});
+$('triage').onclick = () => run(async()=>{
+  const r = await api('triage', payload(true));
+  last = {service:$('service').value.trim(), alert:$('alert').value.trim()};
+  $('results').className='';
+  $('results').innerHTML = panel('With Hindsight memory','on',r,true);
+  $('outcome').classList.remove('hidden');
+});
+$('seed').onclick = () => run(async()=>{ const r = await api('seed',{}); say(`Retained ${r.retained} incidents`); });
+$('save').onclick = () => run(async()=>{
+  await api('outcome',{...last, action:$('action').value.trim(), worked:$('worked').value==='true', minutes:+$('minutes').value});
+  $('action').value=''; say('Retained. Re-run the alert to see it reflected.');
+});
+api('health').then(h=>{ $('status').textContent = h.ok?`Hindsight bank: ${h.bank}`:'Hindsight unreachable'; $('status').className='tag '+(h.ok?'on':'off'); })
+  .catch(()=>{ $('status').textContent='Backend offline'; $('status').className='tag off'; });
+</script>
+</body>
+</html>
